@@ -34,6 +34,7 @@ sys.path.insert(0, str(BASE_DIR))
 from providers.base import BalanceResult  # noqa: E402
 from providers.bigmodel import BigModelProvider  # noqa: E402
 from providers.deepseek import DeepSeekProvider  # noqa: E402
+from providers.kimi import KimiProvider  # noqa: E402
 
 try:
     import tray as _tray  # noqa: E402
@@ -59,6 +60,13 @@ DEFAULT_CONFIG = {
             "name": "BigModel",
             "api_key": "",
             "base_url": "https://open.bigmodel.cn",
+        },
+        {
+            "enabled": True,
+            "type": "kimi",
+            "name": "Kimi",
+            "api_key": "",
+            "base_url": "https://api.moonshot.cn",
         },
     ],
 }
@@ -128,6 +136,8 @@ def build_providers(cfg: dict) -> list:
             providers.append(DeepSeekProvider(p))
         elif ptype == "bigmodel":
             providers.append(BigModelProvider(p))
+        elif ptype == "kimi":
+            providers.append(KimiProvider(p))
     return providers
 
 

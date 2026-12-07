@@ -1,6 +1,6 @@
-# 余额监控悬浮窗（DeepSeek + BigModel）
+# 余额监控悬浮窗（DeepSeek + 智谱 + Kimi）
 
-Windows 桌面上的余额监控小工具：始终置顶的半透明悬浮窗，定时查询 DeepSeek 余额、BigModel（智谱）积分，余额过低时余额数字变为橙色告警。
+Windows 桌面上的余额监控小工具：始终置顶的半透明悬浮窗，定时查询 DeepSeek 余额、BigModel（智谱）积分、Kimi 余额，余额过低时余额数字变为橙色告警。
 
 ## 运行
 
@@ -29,8 +29,8 @@ python main.py
 |---|---|---|
 | `refresh_interval_seconds` | `300` | 刷新间隔（秒），即 5 分钟 |
 | `low_balance_threshold` | `5.0` | 余额低于该值（元）时余额数字变为橙色 |
-| `providers[].api_key` | `""` | 各供应商 API Key（DeepSeek / BigModel） |
-| `providers[].base_url` | `https://api.deepseek.com` / `https://open.bigmodel.cn` | 接口根地址 |
+| `providers[].api_key` | `""` | 各供应商 API Key（DeepSeek / BigModel / Kimi） |
+| `providers[].base_url` | 见接口说明 | 接口根地址 |
 
 ## 接口说明
 
@@ -40,6 +40,9 @@ python main.py
 - BigModel（智谱）：`GET https://open.bigmodel.cn/api/monitor/usage/quota/limit`，
   认证头 `Authorization: <API_KEY>`（裸 key，不带 `Bearer` 前缀）。
   返回 `data.limits[]` 中的 `CREDIT_LIMIT` 条目：`currentValue` 为已用积分、`usage` 为总积分。
+- Kimi（开放平台）：`GET https://api.moonshot.cn/v1/users/me/balance`，
+  认证头 `Authorization: Bearer <API_KEY>`。
+  返回 `data.available_balance`（可用余额，单位 CNY）。
 
 ## 目录结构
 
@@ -50,7 +53,8 @@ token_scan/
 └── providers/
     ├── base.py          # BaseProvider 抽象
     ├── deepseek.py      # DeepSeekProvider
-    └── bigmodel.py      # BigModelProvider（智谱积分）
+    ├── bigmodel.py      # BigModelProvider（智谱积分）
+    └── kimi.py          # KimiProvider（Kimi 开放平台余额）
 ```
 
 ## 扩展新平台
