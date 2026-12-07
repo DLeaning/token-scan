@@ -29,9 +29,10 @@ python main.py
 
 1. 双击 `build.bat`（或命令行运行），一键完成：生成图标 → 打包 → 复制 exe 到根目录 → 清理中间产物。脚本会自动安装 PyInstaller（若缺失），并优先使用 `py -3.10`（避免 MSYS2 Python 的证书/打包问题）。
 
-2. 产物 `token-scan.exe` 出现在项目根目录，与 `config.json` 同级共享配置。
+2. 产物为 **目录分发（onedir）**：项目根目录出现 `token-scan.exe` 和 `_internal/` 依赖目录，两者必须放在一起，与 `config.json` 同级共享配置。
+   > 之所以不用单文件（onefile）：onefile 每次启动都要把运行时解压到 `%TEMP%`，在临时目录受限/磁盘紧张/杀软拦截的环境会报 `could not create temporary directory`。onedir 不做临时解压，启动更快、更稳、更不容易被杀软误报。
 3. 运行 exe 后，右键 → 「✓ 开机自启」即可写入注册表 `HKCU\...\Run`，登录后自动启动；再点一次「○」关闭。
-4. exe 模式的配置、错误日志都落在 exe 所在目录，与脚本模式共享 `config.json`。
+4. exe 模式的配置、错误日志都落在 exe 所在目录，与脚本模式共享 `config.json`；升级时只需替换 `token-scan.exe` 与 `_internal/`，`config.json` 保留即可。
 
 ## 配置 `config.json`
 

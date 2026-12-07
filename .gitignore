@@ -25,5 +25,6 @@ Thumbs.db
 build/
 dist/
 token-scan.exe
+_internal/
 *.spec
 !build.spec

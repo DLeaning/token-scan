@@ -21,8 +21,10 @@ echo [2/3] PyInstaller 打包 ...
 %PY% -m PyInstaller build.spec --clean --noconfirm
 if errorlevel 1 goto fail
 
-echo [3/3] 复制 exe 到根目录并清理中间产物 ...
-copy /Y "dist\token-scan.exe" "token-scan.exe" >nul
+echo [3/3] 复制到根目录并清理中间产物 ...
+rmdir /S /Q "_internal" 2>nul
+copy /Y "dist\token-scan\token-scan.exe" "token-scan.exe" >nul
+xcopy /E /I /Y "dist\token-scan\_internal" "_internal" >nul
 rmdir /S /Q build 2>nul
 rmdir /S /Q dist 2>nul
 
