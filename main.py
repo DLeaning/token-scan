@@ -5,9 +5,9 @@
 
 功能:
   - 始终置顶、半透明、可拖动的无边框悬浮窗
-  - 定时查询各供应商：DeepSeek 余额、BigModel 积分（默认 5 分钟）
+  - 定时查询各供应商：DeepSeek 余额、BigModel 积分、Kimi 余额（默认 5 分钟）
   - 余额低于阈值时余额数字变为橙色；报错时供应商名称标黄
-  - 双击 = 立即刷新；右键 = 菜单；— 最小化到托盘 / ✕ 退出
+  - 双击 = 立即刷新；右键 = 菜单（可开关各供应商）；— 最小化到托盘 / ✕ 退出
 
 架构: 平台逻辑在 providers/ 下，新增供应商只需加一个 Provider 文件。
 """
@@ -127,10 +127,9 @@ def save_config(cfg: dict) -> None:
 
 
 def build_providers(cfg: dict) -> list:
+    """构建全部供应商（含已关闭的），是否显示由 enabled 决定。"""
     providers = []
     for p in cfg.get("providers", []):
-        if not p.get("enabled", True):
-            continue
         ptype = p.get("type", "deepseek")
         if ptype == "deepseek":
             providers.append(DeepSeekProvider(p))
@@ -139,6 +138,13 @@ def build_providers(cfg: dict) -> list:
         elif ptype == "kimi":
             providers.append(KimiProvider(p))
     return providers
+
+
+def _provider_cfg(cfg: dict, name: str) -> dict:
+    for c in cfg.get("providers", []):
+        if c.get("name") == name:
+            return c
+    return {}
 
 
 class BalanceApp:
@@ -155,6 +161,7 @@ class BalanceApp:
 
         self._ensure_keys()
         self._build_ui()
+        self._apply_visibility()
         self._bind()
         self._position()
         # 创建系统托盘图标（失败时降级为无托盘）
@@ -236,6 +243,23 @@ class BalanceApp:
         )
         self.status_lbl.pack(anchor="w")
 
+    # ---------- 供应商显隐 ----------
+    def _enabled_providers(self) -> list:
+        return [p for p in self.providers
+                if _provider_cfg(self.cfg, p.name).get("enabled", True)]
+
+    def _apply_visibility(self):
+        """按 enabled 显隐各行；窗口无边框，需按内容重新计算尺寸。"""
+        for name, row, _, _ in self._rows:
+            on = _provider_cfg(self.cfg, name).get("enabled", True)
+            if on:
+                row.pack(fill="x", pady=6)
+            else:
+                row.pack_forget()
+        # 让窗口按当前内容自适应高度（update_idletasks 确保立即生效）
+        self.root.update_idletasks()
+        self.root.geometry("")
+
     def _position(self):
         self.root.update_idletasks()
         w = self.root.winfo_reqwidth()
@@ -282,7 +306,7 @@ class BalanceApp:
 
     def _fetch_all(self):
         results = {}
-        for p in self.providers:
+        for p in self._enabled_providers():
             try:
                 results[p.name] = p.fetch_balance()
             except Exception as e:
@@ -363,9 +387,34 @@ class BalanceApp:
         bal_lbl.configure(text=f"⚠ {msg}", fg=FG_LOW, font=FONT_ERR)
 
     # ---------- 右键菜单 ----------
-    def _show_menu(self, e):
+    def _provider_menu_label(self, name) -> str:
+        on = _provider_cfg(self.cfg, name).get("enabled", True)
+        return f"{'✓' if on else '○'}  {name}"
+
+    def _build_menu(self, x, y) -> tk.Menu:
+        """构建右键菜单。供应商开关平铺在顶部：✓ 显示 / ○ 隐藏。
+
+        Windows 下 tkinter 菜单项被点击后整个菜单必然销毁，无法真正「保持打开」；
+        因此每次切换后在原位置重新弹出菜单，视觉上等价于不关闭，可连续点选多个。
+        切换不触发刷新，等下一轮定时刷新生效（手动「立即刷新」可提前）。
+        """
         m = tk.Menu(self.root, tearoff=0)
+
+        def toggle(n):
+            c = _provider_cfg(self.cfg, n)
+            c["enabled"] = not c.get("enabled", True)
+            save_config(self.cfg)
+            self._apply_visibility()
+            self._popup(self._build_menu(x, y), x, y)  # 原位重开
+
+        for name, _, _, _ in self._rows:
+            m.add_command(
+                label=self._provider_menu_label(name),
+                command=lambda n=name: toggle(n),
+            )
+        m.add_separator()
         m.add_command(label="立即刷新", command=lambda: self.refresh(True))
+
         key_menu = tk.Menu(m, tearoff=0)
         for p in self.providers:
             key_menu.add_command(
@@ -376,10 +425,24 @@ class BalanceApp:
         m.add_command(label="设置告警阈值", command=self._edit_threshold)
         m.add_separator()
         m.add_command(label="退出", command=self._quit)
+        return m
+
+    def _popup(self, menu, x, y):
         try:
-            m.tk_popup(e.x_root, e.y_root)
+            menu.tk_popup(x, y)
         finally:
-            m.grab_release()
+            menu.grab_release()
+
+    def _show_menu(self, e):
+        self._popup(self._build_menu(e.x_root, e.y_root), e.x_root, e.y_root)
+
+    def _toggle_provider(self, name):
+        """外部调用（非菜单）的切换：改配置并立即刷新。"""
+        c = _provider_cfg(self.cfg, name)
+        c["enabled"] = not c.get("enabled", True)
+        save_config(self.cfg)
+        self._apply_visibility()
+        self.refresh(True)
 
     def _edit_key(self, p):
         key = simpledialog.askstring(
