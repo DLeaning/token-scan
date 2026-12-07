@@ -25,6 +25,21 @@ GWL_WNDPROC = -4
 IDI_APPLICATION = 32512
 
 
+def _load_app_icon():
+    """优先加载 exe 自带图标（打包后），回退到系统默认图标。"""
+    try:
+        import sys
+        if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+            big = wintypes.HICON()
+            # ExtractIconExW(path, index, &large, &small, count)
+            n = shell32.ExtractIconExW(sys.executable, 0, ctypes.byref(big), None, 1)
+            if n and big:
+                return big
+    except Exception:
+        pass
+    return user32.LoadIconW(None, IDI_APPLICATION)
+
+
 class NOTIFYICONDATAW(ctypes.Structure):
     _fields_ = [
         ("cbSize", wintypes.DWORD),
@@ -57,6 +72,11 @@ user32.CallWindowProcW.argtypes = [
     ctypes.c_void_p, wintypes.HWND, ctypes.c_uint, ULONG_PTR, LONG_PTR,
 ]
 user32.LoadIconW.restype = wintypes.HICON
+shell32.ExtractIconExW.restype = wintypes.UINT
+shell32.ExtractIconExW.argtypes = [
+    wintypes.LPCWSTR, ctypes.c_int,
+    ctypes.POINTER(wintypes.HICON), ctypes.POINTER(wintypes.HICON), ctypes.c_uint,
+]
 user32.GetCursorPos.restype = wintypes.BOOL
 user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
 shell32.Shell_NotifyIconW.restype = wintypes.BOOL
@@ -106,7 +126,7 @@ class TrayIcon:
         )
 
     def _add(self, tooltip):
-        icon = user32.LoadIconW(None, IDI_APPLICATION)
+        icon = _load_app_icon()
         nid = NOTIFYICONDATAW()
         nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
         nid.hWnd = wintypes.HWND(self._hwnd)

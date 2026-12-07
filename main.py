@@ -28,7 +28,19 @@ try:
 except Exception:
     pass
 
-BASE_DIR = Path(__file__).resolve().parent
+
+def _app_dir() -> Path:
+    """配置文件所在目录。
+
+    PyInstaller 单文件模式下 __file__ 指向临时解压目录（退出即消失），
+    必须改用 exe 自身所在目录，保证 config.json 持久化。
+    """
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
+BASE_DIR = _app_dir()
 sys.path.insert(0, str(BASE_DIR))
 
 from providers.base import BalanceResult  # noqa: E402
@@ -40,6 +52,11 @@ try:
     import tray as _tray  # noqa: E402
 except Exception:  # 非 Windows 或加载失败时降级为无托盘
     _tray = None
+
+try:
+    import autostart  # noqa: E402
+except Exception:  # 非 Windows
+    autostart = None
 
 CONFIG_PATH = BASE_DIR / "config.json"
 
@@ -412,6 +429,16 @@ class BalanceApp:
                 label=self._provider_menu_label(name),
                 command=lambda n=name: toggle(n),
             )
+
+        # 开机自启开关：与供应商开关同一套交互（原位重开、不刷新）
+        if autostart is not None:
+            def toggle_autostart():
+                autostart.toggle()
+                self._popup(self._build_menu(x, y), x, y)
+
+            mark = "✓" if autostart.is_enabled() else "○"
+            m.add_command(label=f"{mark}  开机自启", command=toggle_autostart)
+
         m.add_separator()
         m.add_command(label="立即刷新", command=lambda: self.refresh(True))
 

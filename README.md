@@ -18,10 +18,20 @@ python main.py
 |---|---|
 | 拖动窗口 | 按住窗口任意位置拖动 |
 | 双击 | 立即刷新 |
-| 右键 | 菜单顶部为供应商开关（✓ 显示 / ○ 隐藏），点击后菜单原位重开可连续点选；其后为立即刷新 / 修改 API Key / 设置告警阈值 / 退出 |
+| 右键 | 菜单顶部为供应商开关（✓ 显示 / ○ 隐藏）与开机自启开关，点击后菜单原位重开可连续点选；其后为立即刷新 / 修改 API Key / 设置告警阈值 / 退出 |
 | — | 最小化到托盘（后台运行） |
 | 托盘图标 | 左键单击恢复窗口 / 右键菜单 |
 | ✕ | 关闭并退出 |
+
+## 开机自启动（打包为 exe）
+
+可选做法：把脚本打包成独立 exe，双击即用、不依赖 Python，并可开机自启。
+
+1. 双击 `build.bat`（或命令行运行），一键完成：生成图标 → 打包 → 复制 exe 到根目录 → 清理中间产物。脚本会自动安装 PyInstaller（若缺失），并优先使用 `py -3.10`（避免 MSYS2 Python 的证书/打包问题）。
+
+2. 产物 `token-scan.exe` 出现在项目根目录，与 `config.json` 同级共享配置。
+3. 运行 exe 后，右键 → 「✓ 开机自启」即可写入注册表 `HKCU\...\Run`，登录后自动启动；再点一次「○」关闭。
+4. exe 模式的配置、错误日志都落在 exe 所在目录，与脚本模式共享 `config.json`。
 
 ## 配置 `config.json`
 
@@ -50,7 +60,12 @@ python main.py
 ```
 token_scan/
 ├── main.py              # 悬浮窗 + 轮询 + 告警
-├── config.json          # 运行时生成
+├── config.json          # 运行时生成（含 API Key，勿提交）
+├── tray.py              # 系统托盘（零依赖，ctypes）
+├── autostart.py         # 开机自启（注册表）
+├── make_icon.py         # 生成图标
+├── build.spec           # PyInstaller 打包配置
+├── build.bat            # 一键打包脚本（双击运行）
 └── providers/
     ├── base.py          # BaseProvider 抽象
     ├── deepseek.py      # DeepSeekProvider
