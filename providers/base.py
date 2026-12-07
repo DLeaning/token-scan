@@ -1,6 +1,41 @@
 """Provider 抽象层。"""
+import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from typing import List, Optional
+
+
+def net_error(reason) -> str:
+    """把 urllib 网络错误原因归类成简短提示。"""
+    r = str(reason)
+    low = r.lower()
+    if "timed out" in low or "timeout" in low:
+        return "连接超时"
+    if "getaddrinfo" in r or "name resolution" in low or "name or service" in low:
+        return "域名解析失败"
+    if "refused" in low or "10061" in r or "10054" in r:
+        return "连接被拒绝"
+    if "ssl" in low or "certificate" in low:
+        return "SSL 证书错误"
+    return "网络错误"
+
+
+def urlopen_retry(req, retries=3, timeout=30):
+    """带重试的 urlopen，缓解间歇性网络/SSL 抖动。"""
+    last_exc = None
+    for i in range(retries):
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError:
+            raise
+        except urllib.error.URLError as e:
+            last_exc = e
+            if i < retries - 1:
+                time.sleep(1 + i)
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("无法建立连接")
 
 
 @dataclass

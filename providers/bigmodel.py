@@ -12,7 +12,7 @@ import json
 import urllib.error
 import urllib.request
 
-from .base import BalanceEntry, BalanceResult, BaseProvider
+from .base import BalanceEntry, BalanceResult, BaseProvider, net_error, urlopen_retry
 
 
 def _fmt_num(v) -> str:
@@ -50,14 +50,14 @@ class BigModelProvider(BaseProvider):
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urlopen_retry(req) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             return BalanceResult(ok=False, name=self.name, error=self._http_error(e))
         except urllib.error.URLError as e:
-            return BalanceResult(ok=False, name=self.name, error=f"网络错误: {e.reason}")
+            return BalanceResult(ok=False, name=self.name, error=net_error(e.reason))
         except Exception as e:
-            return BalanceResult(ok=False, name=self.name, error=f"请求失败: {e}")
+            return BalanceResult(ok=False, name=self.name, error="请求失败")
 
         if not isinstance(data, dict):
             return BalanceResult(ok=False, name=self.name, error="返回数据异常")
@@ -70,7 +70,7 @@ class BigModelProvider(BaseProvider):
         credits = [l for l in limits if l.get("type") == "CREDIT_LIMIT"]
         if not credits:
             return BalanceResult(
-                ok=False, name=self.name, error="未找到积分额度（CREDIT_LIMIT）"
+                ok=False, name=self.name, error="未找到积分额度"
             )
 
         # 多个积分条目（5 小时池 / 周池）时，取总额度最大者作为「总积分」
@@ -85,9 +85,9 @@ class BigModelProvider(BaseProvider):
     @staticmethod
     def _http_error(e: urllib.error.HTTPError) -> str:
         if e.code == 401:
-            return "密钥无效 (401 Unauthorized)"
+            return "密钥无效"
         if e.code == 403:
-            return "无权限 (403 Forbidden)"
+            return "无权限"
         if e.code == 429:
-            return "请求过于频繁 (429 Too Many Requests)"
-        return f"HTTP 错误 ({e.code})"
+            return "请求过于频繁"
+        return f"HTTP 错误 {e.code}"

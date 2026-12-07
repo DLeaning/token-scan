@@ -8,7 +8,7 @@ import json
 import urllib.error
 import urllib.request
 
-from .base import BalanceEntry, BalanceResult, BaseProvider
+from .base import BalanceEntry, BalanceResult, BaseProvider, net_error, urlopen_retry
 
 
 class DeepSeekProvider(BaseProvider):
@@ -28,14 +28,14 @@ class DeepSeekProvider(BaseProvider):
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urlopen_retry(req) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             return BalanceResult(ok=False, name=self.name, error=self._http_error(e))
         except urllib.error.URLError as e:
-            return BalanceResult(ok=False, name=self.name, error=f"网络错误: {e.reason}")
+            return BalanceResult(ok=False, name=self.name, error=net_error(e.reason))
         except Exception as e:  # 含 JSON 解析失败等
-            return BalanceResult(ok=False, name=self.name, error=f"请求失败: {e}")
+            return BalanceResult(ok=False, name=self.name, error="请求失败")
 
         entries = [
             BalanceEntry(
@@ -47,16 +47,16 @@ class DeepSeekProvider(BaseProvider):
             for info in data.get("balance_infos", [])
         ]
         if not entries:
-            return BalanceResult(ok=False, name=self.name, error=f"返回数据异常: {data}")
+            return BalanceResult(ok=False, name=self.name, error="返回数据异常")
 
         return BalanceResult(ok=True, name=self.name, entries=entries)
 
     @staticmethod
     def _http_error(e: urllib.error.HTTPError) -> str:
         if e.code == 401:
-            return "密钥无效 (401 Unauthorized)"
+            return "密钥无效"
         if e.code == 403:
-            return "无权限 (403 Forbidden)"
+            return "无权限"
         if e.code == 429:
-            return "请求过于频繁 (429 Too Many Requests)"
-        return f"HTTP 错误 ({e.code})"
+            return "请求过于频繁"
+        return f"HTTP 错误 {e.code}"

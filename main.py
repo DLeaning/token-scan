@@ -7,7 +7,7 @@
   - 始终置顶、半透明、可拖动的无边框悬浮窗
   - 定时查询各供应商：DeepSeek 余额、BigModel 积分（默认 5 分钟）
   - 余额低于阈值时余额数字变为橙色；报错时供应商名称标黄
-  - 双击 = 立即刷新；右键 = 菜单；— 最小化 / ✕ 退出
+  - 双击 = 立即刷新；右键 = 菜单；— 最小化到托盘 / ✕ 退出
 
 架构: 平台逻辑在 providers/ 下，新增供应商只需加一个 Provider 文件。
 """
@@ -34,6 +34,11 @@ sys.path.insert(0, str(BASE_DIR))
 from providers.base import BalanceResult  # noqa: E402
 from providers.bigmodel import BigModelProvider  # noqa: E402
 from providers.deepseek import DeepSeekProvider  # noqa: E402
+
+try:
+    import tray as _tray  # noqa: E402
+except Exception:  # 非 Windows 或加载失败时降级为无托盘
+    _tray = None
 
 CONFIG_PATH = BASE_DIR / "config.json"
 
@@ -67,6 +72,10 @@ FG_ALERT = "#ff9800"    # 低余额：余额数字橙色
 FG_LOW = "#ff6b6b"      # 报错：错误信息红色
 FG_WARN = "#ffd54f"     # 报错：供应商名称黄色
 
+# 字体
+FONT_BAL = ("Segoe UI", 16, "bold")   # 正常余额
+FONT_ERR = ("Segoe UI", 9)            # 报错信息（小字）
+
 CURRENCY_SYMBOL = {"CNY": "¥", "USD": "$"}
 
 
@@ -82,15 +91,31 @@ def load_config() -> dict:
             break
         except (UnicodeDecodeError, json.JSONDecodeError):
             continue
-    if isinstance(data, dict):
-        cfg.update(data)
+    if not isinstance(data, dict):
+        return cfg
+    # 顶层字段（providers 除外）直接覆盖
+    for k, v in data.items():
+        if k != "providers":
+            cfg[k] = v
+    # providers 按 type 合并：文件里有的覆盖默认，缺的保留默认，避免供应商/密钥意外丢失
+    file_map = {p.get("type"): p for p in data.get("providers", []) if isinstance(p, dict)}
+    known_types = {p.get("type") for p in cfg.get("providers", [])}
+    for i, p in enumerate(cfg.get("providers", [])):
+        if p.get("type") in file_map:
+            cfg["providers"][i] = file_map[p["type"]]
+    for p in data.get("providers", []):
+        if isinstance(p, dict) and p.get("type") not in known_types:
+            cfg["providers"].append(p)
     return cfg
 
 
 def save_config(cfg: dict) -> None:
-    CONFIG_PATH.write_text(
+    # 先写临时文件再原子替换，避免写入中途崩溃导致配置损坏/丢失
+    tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
+    tmp.write_text(
         json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    tmp.replace(CONFIG_PATH)
 
 
 def build_providers(cfg: dict) -> list:
@@ -122,6 +147,16 @@ class BalanceApp:
         self._build_ui()
         self._bind()
         self._position()
+        # 创建系统托盘图标（失败时降级为无托盘）
+        self.tray = None
+        if _tray is not None:
+            try:
+                self.tray = _tray.TrayIcon(
+                    self.root, tooltip="余额监控",
+                    on_activate=self._restore, on_menu=self._show_tray_menu,
+                )
+            except Exception:
+                self.tray = None
         self.root.after(300, lambda: self.refresh(True))
 
     # ---------- 配置 / 密钥 ----------
@@ -178,7 +213,7 @@ class BalanceApp:
             name_lbl.pack(side="left")
             bal_lbl = tk.Label(
                 row, text="—", bg=BG_NORMAL, fg=FG,
-                font=("Segoe UI", 16, "bold"),
+                font=FONT_BAL,
             )
             bal_lbl.pack(side="left", padx=(10, 0))
             self._rows.append((p.name, row, name_lbl, bal_lbl))
@@ -242,8 +277,20 @@ class BalanceApp:
                 results[p.name] = p.fetch_balance()
             except Exception as e:
                 results[p.name] = BalanceResult(ok=False, name=p.name, error=str(e))
+        for name, res in results.items():
+            if not res.ok:
+                self._log_error(name, res.error)
         if self._alive:
             self.root.after(0, lambda: self._apply(results))
+
+    @staticmethod
+    def _log_error(name, error):
+        try:
+            ts = time.strftime("%Y-%m-%d %H:%M:%S")
+            with open(BASE_DIR / "error.log", "a", encoding="utf-8") as f:
+                f.write(f"[{ts}] {name}: {error}\n")
+        except Exception:
+            pass
 
     def _apply(self, results: dict):
         self._fetching = False
@@ -266,6 +313,7 @@ class BalanceApp:
                     bal_lbl.configure(
                         text=entry.display or f"{sym} {entry.total}",
                         fg=FG_ALERT if is_low else FG_OK,
+                        font=FONT_BAL,
                     )
                 else:
                     self._mark_error(name_lbl, bal_lbl, "返回数据为空")
@@ -298,9 +346,11 @@ class BalanceApp:
         return val < float(self.cfg.get("low_balance_threshold", 5.0))
 
     def _mark_error(self, name_lbl, bal_lbl, msg):
-        # 报错：只让供应商名称变黄，错误信息用红色，背景不变
+        # 报错：供应商名称变黄，错误信息用红色小字并截断，背景不变
+        if len(msg) > 20:
+            msg = msg[:20] + "…"
         name_lbl.configure(fg=FG_WARN)
-        bal_lbl.configure(text=f"⚠ {msg}", fg=FG_LOW)
+        bal_lbl.configure(text=f"⚠ {msg}", fg=FG_LOW, font=FONT_ERR)
 
     # ---------- 右键菜单 ----------
     def _show_menu(self, e):
@@ -348,13 +398,33 @@ class BalanceApp:
         save_config(self.cfg)
         self.refresh(True)
 
-    # ---------- 最小化 ----------
+    # ---------- 最小化 / 托盘 ----------
     def _minimize(self, e=None):
-        # 无边框窗口无法直接最小化，先临时还原标题栏再 iconify
-        self.root.overrideredirect(False)
-        self.root.attributes("-topmost", False)
-        self.root.iconify()
+        # 有托盘时隐藏到托盘后台，否则退回任务栏最小化
+        if self.tray is not None:
+            self.root.withdraw()
+        else:
+            self.root.overrideredirect(False)
+            self.root.attributes("-topmost", False)
+            self.root.iconify()
         return "break"
+
+    def _restore(self):
+        self.root.deiconify()
+        self.root.overrideredirect(True)
+        self.root.attributes("-topmost", True)
+
+    def _show_tray_menu(self):
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label="显示窗口", command=self._restore)
+        m.add_command(label="立即刷新", command=lambda: self.refresh(True))
+        m.add_separator()
+        m.add_command(label="退出", command=self._quit)
+        x, y = _tray.cursor_pos() if _tray else (0, 0)
+        try:
+            m.tk_popup(x, y)
+        finally:
+            m.grab_release()
 
     def _on_unmap(self, e=None):
         # iconify 后窗口 Unmap，标记为“待恢复无边框”
@@ -375,11 +445,45 @@ class BalanceApp:
 
     def _quit(self):
         self._alive = False
+        if self.tray is not None:
+            try:
+                self.tray.remove()
+            except Exception:
+                pass
         save_config(self.cfg)
         self.root.destroy()
 
 
+def _single_instance_lock():
+    """返回 None 表示已有实例在运行；否则返回需保活的互斥体句柄。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateMutexW.restype = wintypes.HANDLE
+        kernel32.CreateMutexW.argtypes = [
+            ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR,
+        ]
+        kernel32.GetLastError.restype = wintypes.DWORD
+        handle = kernel32.CreateMutexW(None, False, "Local\\TokenScanMutex")
+        if kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+            return None
+        return handle
+    except Exception:
+        return True  # 非 Windows 或失败时不限制多实例
+
+
 def main():
+    _mutex = _single_instance_lock()
+    if _mutex is None:
+        try:
+            from tkinter import messagebox
+            messagebox.showwarning(
+                "余额监控", "程序已在运行（可能在系统托盘），请勿重复启动。"
+            )
+        except Exception:
+            pass
+        return
     cfg = load_config()
     root = tk.Tk()
     root.title("余额监控")
