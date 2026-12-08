@@ -22,9 +22,8 @@ echo [2/3] PyInstaller 打包 ...
 if errorlevel 1 goto fail
 
 echo [3/3] 复制到根目录并清理中间产物 ...
-rmdir /S /Q "_internal" 2>nul
-copy /Y "dist\token-scan\token-scan.exe" "token-scan.exe" >nul
-xcopy /E /I /Y "dist\token-scan\_internal" "_internal" >nul
+%PY% -c "import shutil; shutil.rmtree('_internal', ignore_errors=True); shutil.copy2(r'dist\token-scan\token-scan.exe', 'token-scan.exe'); shutil.copytree(r'dist\token-scan\_internal', '_internal', dirs_exist_ok=True); print('copy ok')"
+if errorlevel 1 goto fail
 rmdir /S /Q build 2>nul
 rmdir /S /Q dist 2>nul
 

@@ -22,17 +22,30 @@ def net_error(reason) -> str:
 
 
 def urlopen_retry(req, retries=3, timeout=30):
-    """带重试的 urlopen，缓解间歇性网络/SSL 抖动。"""
+    """带重试的 urlopen。
+
+    依次尝试两种通道，每种重试 retries 次：
+      1. 系统默认（跟随系统代理）
+      2. 直连（强制不走代理）
+    代理软件没开但系统代理还开着时，第 1 通道会「连接被拒绝」，
+    自动回退到直连，保证两种场景都能正常工作。
+    HTTP 错误（401/403/429 等）说明服务器已响应，不重试。
+    """
+    openers = (
+        urllib.request.build_opener(),                                  # 跟随系统代理
+        urllib.request.build_opener(urllib.request.ProxyHandler({})),   # 直连
+    )
     last_exc = None
-    for i in range(retries):
-        try:
-            return urllib.request.urlopen(req, timeout=timeout)
-        except urllib.error.HTTPError:
-            raise
-        except urllib.error.URLError as e:
-            last_exc = e
-            if i < retries - 1:
-                time.sleep(1 + i)
+    for opener in openers:
+        for i in range(retries):
+            try:
+                return opener.open(req, timeout=timeout)
+            except urllib.error.HTTPError:
+                raise
+            except (urllib.error.URLError, OSError) as e:
+                last_exc = e
+                if i < retries - 1:
+                    time.sleep(1 + i)
     if last_exc is not None:
         raise last_exc
     raise RuntimeError("无法建立连接")

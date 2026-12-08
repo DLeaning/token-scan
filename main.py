@@ -13,12 +13,13 @@
 """
 import copy
 import json
+import subprocess
 import sys
 import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import simpledialog
+from tkinter import messagebox, simpledialog
 
 # Windows 高 DPI 感知，避免字体模糊（须在创建窗口前调用）
 try:
@@ -174,7 +175,20 @@ class BalanceApp:
         self._fetching = False
         self._alive = True
         self._restore_pending = False  # 最小化后待恢复无边框的标志
+        self._autostart_busy = False  # 开机自启设置进行中（防重入）
         self._rows = []        # (provider_name, row_frame, name_label, balance_label)
+        # 菜单勾选状态用持久 BooleanVar（临时变量会被 GC 导致勾选标记不显示）
+        self._menu_vars = {}
+
+        def _var(key, value):
+            v = tk.BooleanVar(value=value)
+            self._menu_vars[key] = v
+            return v
+
+        for p in self.providers:
+            _var(p.name, _provider_cfg(self.cfg, p.name).get("enabled", True))
+        if autostart is not None:
+            _var("__autostart__", autostart.is_enabled())
 
         self._ensure_keys()
         self._build_ui()
@@ -404,17 +418,23 @@ class BalanceApp:
         bal_lbl.configure(text=f"⚠ {msg}", fg=FG_LOW, font=FONT_ERR)
 
     # ---------- 右键菜单 ----------
-    def _provider_menu_label(self, name) -> str:
-        on = _provider_cfg(self.cfg, name).get("enabled", True)
-        return f"{'✓' if on else '○'}  {name}"
-
     def _build_menu(self, x, y) -> tk.Menu:
-        """构建右键菜单。供应商开关平铺在顶部：✓ 显示 / ○ 隐藏。
+        """构建右键菜单。
 
-        Windows 下 tkinter 菜单项被点击后整个菜单必然销毁，无法真正「保持打开」；
-        因此每次切换后在原位置重新弹出菜单，视觉上等价于不关闭，可连续点选多个。
+        供应商开关平铺在顶部，开机自启在下方配置区；均用原生 checkbutton
+        （持久 BooleanVar，勾选列由 tk 统一缩进，所有项自然对齐）。
+        Windows 下菜单项被点击后整个菜单必然销毁，因此每次切换后在
+        原位置重新弹出菜单，视觉上等价于不关闭，可连续点选多个。
         切换不触发刷新，等下一轮定时刷新生效（手动「立即刷新」可提前）。
         """
+        # 弹出前把勾选状态同步为当前真实值
+        for p in self.providers:
+            self._menu_vars[p.name].set(
+                _provider_cfg(self.cfg, p.name).get("enabled", True)
+            )
+        if autostart is not None:
+            self._menu_vars["__autostart__"].set(autostart.is_enabled())
+
         m = tk.Menu(self.root, tearoff=0)
 
         def toggle(n):
@@ -425,19 +445,12 @@ class BalanceApp:
             self._popup(self._build_menu(x, y), x, y)  # 原位重开
 
         for name, _, _, _ in self._rows:
-            m.add_command(
-                label=self._provider_menu_label(name),
+            m.add_checkbutton(
+                label=name,
+                variable=self._menu_vars[name],
+                onvalue=True, offvalue=False,
                 command=lambda n=name: toggle(n),
             )
-
-        # 开机自启开关：与供应商开关同一套交互（原位重开、不刷新）
-        if autostart is not None:
-            def toggle_autostart():
-                autostart.toggle()
-                self._popup(self._build_menu(x, y), x, y)
-
-            mark = "✓" if autostart.is_enabled() else "○"
-            m.add_command(label=f"{mark}  开机自启", command=toggle_autostart)
 
         m.add_separator()
         m.add_command(label="立即刷新", command=lambda: self.refresh(True))
@@ -450,9 +463,76 @@ class BalanceApp:
             )
         m.add_cascade(label="修改 API Key", menu=key_menu)
         m.add_command(label="设置告警阈值", command=self._edit_threshold)
+
+        # 开机自启开关：后台线程执行（整条降级链含 UAC 等待，不能阻塞 UI 主线程）
+        if autostart is not None:
+            def toggle_autostart():
+                if self._autostart_busy:
+                    return
+                self._autostart_busy = True
+                turning_off = autostart.is_enabled()
+                self.status_lbl.configure(
+                    text=("正在关闭开机自启…" if turning_off
+                          else "正在设置开机自启…如弹出 UAC 请点「是」"),
+                    fg=FG_DIM,
+                )
+
+                def worker():
+                    try:
+                        _autostart_debug(
+                            f"toggle start: turning_off={turning_off}, "
+                            f"enabled_before={autostart.is_enabled()}"
+                        )
+                        if turning_off:
+                            autostart.disable()
+                        else:
+                            autostart.enable()
+                        _autostart_debug(
+                            f"toggle end: enabled_after={autostart.is_enabled()}, "
+                            f"bat={autostart.enable_bat_written()}, "
+                            f"errors={autostart._last_errors}"
+                        )
+                    except Exception as e:
+                        _autostart_debug(f"worker EXCEPTION: {type(e).__name__}: {e}")
+                    finally:
+                        self.root.after(0, self._autostart_done)
+
+                threading.Thread(target=worker, daemon=True).start()
+
+            m.add_checkbutton(
+                label="开机自启",
+                variable=self._menu_vars["__autostart__"],
+                onvalue=True, offvalue=False,
+                command=toggle_autostart,
+            )
+
         m.add_separator()
         m.add_command(label="退出", command=self._quit)
         return m
+
+    def _autostart_done(self):
+        """开机自启设置完成（后台线程回调，主线程执行）。"""
+        self._autostart_busy = False
+        enabled = autostart.is_enabled()
+        self._menu_vars["__autostart__"].set(enabled)
+        if enabled:
+            self.status_lbl.configure(text="已开启开机自启", fg=FG_OK)
+            return
+        if autostart.enable_bat_written():
+            self.status_lbl.configure(text="开机自启需手动完成，见弹窗", fg=FG_WARN)
+            messagebox.showinfo(
+                "开机自启",
+                "自动通道均被安全软件拦截（含 UAC 提权）。\n"
+                "已生成 _autostart_setup.bat：请双击运行一次完成设置，\n"
+                "然后点击菜单中的「立即刷新」或重启本程序即可看到勾选。",
+            )
+        else:
+            self.status_lbl.configure(text="开机自启设置失败", fg=FG_LOW)
+            messagebox.showerror(
+                "开机自启",
+                f"设置失败：{'; '.join(autostart._last_errors[-3:]) or '未知原因'}\n"
+                f"详细信息已记录到程序目录 autostart_debug.log",
+            )
 
     def _popup(self, menu, x, y):
         try:
@@ -573,7 +653,121 @@ def _single_instance_lock():
         return True  # 非 Windows 或失败时不限制多实例
 
 
+def _register_autostart_elevated():
+    """提权实例：以 High token 跑完整注册链（不含 runas，避免递归弹 UAC）。"""
+    ok = autostart.enable(include_runas=False)
+    detail = "; ".join(autostart._last_errors) or "无错误"
+    ts = time.strftime("%Y-%m-%d %H:%M:%S")
+    (BASE_DIR / "autostart_debug.log").write_text(
+        f"[{ts}] elevated -> {ok} | errors: {detail}", encoding="utf-8"
+    )
+
+
+def _autostart_debug(msg):
+    """把开机自启链路的关键结果追加到 autostart_debug.log，便于远程排查。"""
+    try:
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        with open(BASE_DIR / "autostart_debug.log", "a", encoding="utf-8") as f:
+            f.write(f"[{ts}] {msg}\n")
+    except Exception:
+        pass
+
+
+def _autostart_selftest():
+    import traceback
+
+    lines = []
+    lines.append(f"frozen={getattr(sys, 'frozen', False)}")
+    lines.append(f"target={autostart._target()}")
+    lines.append(f"lnk={autostart._lnk_path()}")
+
+    lines.append("--- 快捷方式机制（不含 runas，避免卡 UAC）---")
+    lines.append(f"enable(no-runas) -> {autostart.enable(include_runas=False)}")
+    lines.append("attempts:")
+    for err in autostart._last_errors:
+        lines.append(f"  - {err}")
+    lines.append(f"lnk exists -> {autostart._lnk_path().exists()}")
+    lines.append(f"vbs exists -> {autostart._vbs_path().exists()}")
+    lines.append(f"is_enabled -> {autostart.is_enabled()}")
+    lines.append(f"disable -> {autostart.disable()}")
+    lines.append(f"is_enabled -> {autostart.is_enabled()}")
+
+    lines.append("--- powershell 拉起测试 ---")
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", "echo ok"],
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            capture_output=True, text=True, timeout=20,
+        )
+        lines.append(f"rc={r.returncode} stdout={r.stdout.strip()!r} stderr={r.stderr.strip()[:150]!r}")
+    except Exception as e:
+        lines.append(f"EXCEPTION: {type(e).__name__}: {e}")
+
+    lines.append("--- cmd 拉起测试（写标记文件到启动文件夹）---")
+    try:
+        startup = str(autostart._startup_dir())
+        r2 = subprocess.run(
+            ["cmd", "/c", f"type nul > \"{startup}\\_cmd_test.txt\""],
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            capture_output=True, text=True, timeout=20,
+        )
+        marker = (autostart._startup_dir() / "_cmd_test.txt").exists()
+        lines.append(f"rc={r2.returncode} marker_exists={marker} stderr={r2.stderr.strip()[:150]!r}")
+        if marker:
+            (autostart._startup_dir() / "_cmd_test.txt").unlink()
+    except Exception as e:
+        lines.append(f"EXCEPTION: {type(e).__name__}: {e}")
+
+    lines.append("--- exe 进程完整性级别 ---")
+    try:
+        import ctypes
+        GetTokenInformation = ctypes.windll.advapi32.GetTokenInformation
+        OpenProcessToken = ctypes.windll.advapi32.OpenProcessToken
+        token = ctypes.c_void_p()
+        OpenProcessToken(ctypes.windll.kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token))  # TOKEN_QUERY
+        level = ctypes.c_ulong()
+        ret_len = ctypes.c_ulong()
+        GetTokenInformation(token, 25, ctypes.byref(level), 4, ctypes.byref(ret_len))  # TokenIntegrityLevel
+        names = {0x0000: "Untrusted", 0x1000: "Low", 0x2000: "Medium", 0x3000: "High", 0x4000: "System"}
+        lines.append(f"integrity level: {names.get(level.value, hex(level.value))}")
+    except Exception as e:
+        lines.append(f"integrity check failed: {type(e).__name__}: {e}")
+
+    lines.append("--- exe 直接写 .txt 到启动文件夹 ---")
+    try:
+        tf = autostart._startup_dir() / "_exe_write_test.txt"
+        tf.write_text("x", encoding="utf-8")
+        lines.append("txt write: OK")
+        tf.unlink()
+    except Exception as e:
+        lines.append(f"txt write FAILED: {type(e).__name__}: {e}")
+
+    lines.append("--- 旧注册表机制（预期被拦截，仅记录） ---")
+    try:
+        import winreg
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, autostart.RUN_KEY, 0, winreg.KEY_SET_VALUE
+        ) as k:
+            winreg.SetValueEx(k, autostart.APP_NAME, 0, winreg.REG_SZ, "test")
+        lines.append("registry write: OK")
+    except Exception:
+        lines.append("registry write FAILED:")
+        lines.append(traceback.format_exc(limit=1))
+
+    (BASE_DIR / "autostart_check.log").write_text(
+        "\n".join(lines), encoding="utf-8"
+    )
+
+
 def main():
+    # 提权模式：由 UAC 启动，仅写注册表后退出
+    if "--register-autostart" in sys.argv:
+        _register_autostart_elevated()
+        return
+    # 自检模式：token-scan.exe --autostart-check（写入 autostart_check.log 后退出）
+    if "--autostart-check" in sys.argv:
+        _autostart_selftest()
+        return
     _mutex = _single_instance_lock()
     if _mutex is None:
         try:
