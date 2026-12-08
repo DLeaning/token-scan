@@ -99,8 +99,9 @@ FG_LOW = "#ff6b6b"      # 报错：错误信息红色
 FG_WARN = "#ffd54f"     # 报错：供应商名称黄色
 
 # 字体
-FONT_BAL = ("Segoe UI", 16, "bold")   # 正常余额
+FONT_BAL = ("Segoe UI", 16, "bold")   # 正常余额（单行）
 FONT_ERR = ("Segoe UI", 9)            # 报错信息（小字）
+FONT_MULTI = ("Segoe UI", 12, "bold")  # 多行额度（上下结构）
 
 CURRENCY_SYMBOL = {"CNY": "¥", "USD": "$"}
 
@@ -261,7 +262,7 @@ class BalanceApp:
             name_lbl.pack(side="left")
             bal_lbl = tk.Label(
                 row, text="—", bg=BG_NORMAL, fg=FG,
-                font=FONT_BAL,
+                font=FONT_BAL, justify="left",
             )
             bal_lbl.pack(side="left", padx=(10, 0))
             self._rows.append((p.name, row, name_lbl, bal_lbl))
@@ -374,11 +375,12 @@ class BalanceApp:
                     if is_low:
                         any_low = True
                     sym = CURRENCY_SYMBOL.get(entry.currency, entry.currency)
+                    text = entry.display or f"{sym} {entry.total}"
                     name_lbl.configure(fg=FG_DIM)
                     bal_lbl.configure(
-                        text=entry.display or f"{sym} {entry.total}",
+                        text=text,
                         fg=FG_ALERT if is_low else FG_OK,
-                        font=FONT_BAL,
+                        font=FONT_MULTI if "\n" in text else FONT_BAL,
                     )
                 else:
                     self._mark_error(name_lbl, bal_lbl, "返回数据为空")
@@ -389,6 +391,9 @@ class BalanceApp:
         self.status_lbl.configure(
             text=f"上次更新 {self.last_update}{suffix}", fg=FG_DIM,
         )
+        # 长文本（如智谱双池显示）可能变宽，让窗口自适应内容
+        self.root.update_idletasks()
+        self.root.geometry("")
 
         interval = max(10, int(self.cfg.get("refresh_interval_seconds", 300)))
         if self._alive:

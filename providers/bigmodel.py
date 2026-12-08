@@ -73,11 +73,22 @@ class BigModelProvider(BaseProvider):
                 ok=False, name=self.name, error="未找到积分额度"
             )
 
-        # 多个积分条目（5 小时池 / 周池）时，取总额度最大者作为「总积分」
-        chosen = max(credits, key=lambda l: _as_float(l.get("usage")))
-        used = _fmt_num(chosen.get("currentValue"))
-        total = _fmt_num(chosen.get("usage"))
-        display = f"{used}/{total}"
+        # unit=3 → 小时维度（5 小时池），unit=6 → 周维度（周池）
+        # 每行一个池：「标签 已用/总额」，5 小时池在上；\n 分隔供 UI 上下排布
+        def _pool_label(l: dict) -> str:
+            unit = l.get("unit")
+            if unit == 3:
+                return f"{_fmt_num(l.get('number')) or 5}h"
+            if unit == 6:
+                return "周"
+            return f"池{unit}"
+
+        pools = []
+        for l in sorted(credits, key=lambda x: _as_float(x.get("unit"))):
+            used = _fmt_num(l.get("currentValue"))
+            total = _fmt_num(l.get("usage"))
+            pools.append(f"{_pool_label(l)}  {used}/{total}")
+        display = "\n".join(pools)
 
         entry = BalanceEntry(currency="积分", total="", display=display)
         return BalanceResult(ok=True, name=self.name, entries=[entry])
