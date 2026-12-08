@@ -176,6 +176,7 @@ class BalanceApp:
         self._fetching = False
         self._alive = True
         self._restore_pending = False  # 最小化后待恢复无边框的标志
+        self._min_mode = "tray"        # 最小化方式：tray / taskbar
         self._autostart_busy = False  # 开机自启设置进行中（防重入）
         self._rows = []        # (provider_name, row_frame, name_label, balance_label)
         # 菜单勾选状态用持久 BooleanVar（临时变量会被 GC 导致勾选标记不显示）
@@ -585,19 +586,40 @@ class BalanceApp:
 
     # ---------- 最小化 / 托盘 ----------
     def _minimize(self, e=None):
-        # 有托盘时隐藏到托盘后台，否则退回任务栏最小化
+        # 有托盘时隐藏到托盘后台（全程不动 overrideredirect，
+        # 避免恢复时的样式切换在 Map 过程中触发 Tk 崩溃）；
+        # 无托盘时退回任务栏最小化
         if self.tray is not None:
+            self._min_mode = "tray"
             self.root.withdraw()
         else:
+            self._min_mode = "taskbar"
             self.root.overrideredirect(False)
             self.root.attributes("-topmost", False)
             self.root.iconify()
         return "break"
 
     def _restore(self):
-        self.root.deiconify()
-        self.root.overrideredirect(True)
-        self.root.attributes("-topmost", True)
+        """从托盘/任务栏恢复窗口。
+
+        托盘路径：窗口全程保持无边框，只需 deiconify；
+        任务栏路径：overrideredirect 已被临时关闭，需等映射完成后再恢复
+        （after_idle 推迟，避免在 <Map> 处理中改样式导致 Tk 原生崩溃）。
+        已在前台时直接跳过，防止双击图标两次激活产生竞态。
+        """
+        try:
+            if self.root.state() == "normal":
+                self.root.attributes("-topmost", True)
+                self.root.lift()
+                return
+            self.root.deiconify()
+            self.root.attributes("-topmost", True)
+            if self._min_mode == "taskbar":
+                self.root.after_idle(
+                    lambda: self.root.overrideredirect(True)
+                )
+        except Exception:
+            pass
 
     def _show_tray_menu(self):
         m = tk.Menu(self.root, tearoff=0)
@@ -617,11 +639,13 @@ class BalanceApp:
             self._restore_pending = True
 
     def _on_map(self, e=None):
-        # 从任务栏恢复后 Map，重新套用无边框 + 置顶
-        if self._restore_pending and self.root.state() == "normal":
+        # 从最小化恢复后 Map：只补置顶属性，绝不在 Map 过程中切换 overrideredirect
+        if self._restore_pending:
             self._restore_pending = False
-            self.root.overrideredirect(True)
-            self.root.attributes("-topmost", True)
+            try:
+                self.root.attributes("-topmost", True)
+            except Exception:
+                pass
 
     # ---------- 退出 ----------
     def _close(self, e=None):
